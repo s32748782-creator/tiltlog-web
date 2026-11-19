@@ -1,0 +1,10 @@
+{
+  "name": "tiltlog-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "傾斜量測網頁版（Web Bluetooth）",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/tests.test.js"
+  }
+}

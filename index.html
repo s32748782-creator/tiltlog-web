@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>傾斜量測</title>
+<style>
+  :root { --bg:#f3f5f6; --fg:#17212b; --muted:#5b6872; --card:#fff; --line:#d9dfe3; --accent:#0f7c7a; --accent-soft:#dff1ef; --warn:#c2620c; --ok:#1f8a4c; --hot:#d9480f; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg:#11171b; --fg:#e4eaed; --muted:#97a5ad; --card:#182126; --line:#2a363d; --accent:#3fb8b3; --accent-soft:#163b3a; --warn:#f0954a; --ok:#4cc97d; --hot:#ff8a4c; color-scheme: dark; }
+  }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system,"Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif; padding-left:max(12px, env(safe-area-inset-left, 0px)); padding-right:max(12px, env(safe-area-inset-right, 0px)); }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); padding:env(safe-area-inset-top,0px) 0 8px; border-bottom:1px solid var(--line); }
+  h1 { font-size:20px; margin:8px 0 4px; }
+  h3 { margin:4px 0 8px; font-size:16px; }
+  main { padding:12px 0 80px; max-width:720px; margin:0 auto; }
+  section { display:flex; flex-direction:column; gap:10px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0; }
+  .bar label { display:flex; gap:6px; align-items:center; }
+  button { font:inherit; border:0; border-radius:10px; padding:10px 14px; background:var(--accent); color:#fff; cursor:pointer; min-height:40px; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button.danger { color:var(--hot); border-color:var(--hot); }
+  button.big-btn { width:100%; padding:16px; font-size:18px; font-weight:600; }
+  .btnrow { display:flex; gap:8px; flex-wrap:wrap; }
+  .tabs { display:flex; gap:6px; overflow-x:auto; padding:6px 0; }
+  .tab { background:transparent; color:var(--fg); border:1px solid var(--line); padding:8px 12px; min-height:36px; white-space:nowrap; }
+  .tab.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  select, input { font:inherit; padding:8px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--fg); min-height:40px; max-width:100%; }
+  label { display:flex; flex-direction:column; gap:4px; font-size:14px; color:var(--muted); }
+  label.coef { flex-direction:row; align-items:center; justify-content:space-between; color:var(--fg); }
+  label.coef input { width:150px; font-family:ui-monospace,Consolas,monospace; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:6px 4px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:500; }
+  .mono { font-family:ui-monospace,Consolas,monospace; }
+  .muted { color:var(--muted); font-size:14px; }
+  .warn { color:var(--warn); font-size:14px; }
+  .ok { color:var(--ok); font-weight:600; }
+  .hot { color:var(--hot); }
+  .pill { font-size:13px; padding:3px 10px; border-radius:99px; background:var(--line); }
+  .pill.ready { background:var(--ok); color:#fff; }
+  .pill.connecting { background:var(--warn); color:#fff; }
+  .pill.failed { background:var(--hot); color:#fff; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip { background:var(--bg); color:var(--fg); border:1px solid var(--line); min-width:64px; display:flex; flex-direction:column; align-items:center; }
+  .chip.done { color:var(--accent); border-color:var(--accent); }
+  .chip.cur { outline:2px solid var(--accent); }
+  .chip small { font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--muted); }
+  .live .big { font-family:ui-monospace,Consolas,monospace; font-size:34px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .cmp { display:flex; gap:10px; align-items:baseline; font-family:ui-monospace,Consolas,monospace; }
+  .grid4 { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:8px; }
+  .log summary { cursor:pointer; color:var(--muted); padding:8px 0; }
+  .log pre { white-space:pre-wrap; font-size:12px; max-height:260px; overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px; }
+  .file { display:flex; flex-direction:column; gap:6px; }
+  @media (max-width:480px) { .grid4 { grid-template-columns:1fr; } label.coef input { width:120px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <h1>傾斜量測</h1>
+    <span id="conn" class="pill">未連線</span>
+  </div>
+  <div class="bar">
+    <button id="btnConnect">連線儀器</button>
+    <button id="btnDisconnect" class="ghost" hidden>中斷</button>
+    <label><input type="checkbox" id="chkAll"> 顯示所有藍牙裝置</label>
+  </div>
+  <div class="bar">
+    <label>工地 <select id="siteSel"></select></label>
+    <button id="btnNewSite" class="ghost">新增工地</button>
+    <button id="btnDelSite" class="ghost danger">刪除工地</button>
+  </div>
+  <nav class="tabs">
+    <button class="tab on" data-tab="measure">測量</button>
+    <button class="tab" data-tab="points">測點與初值</button>
+    <button class="tab" data-tab="records">紀錄與報表</button>
+    <button class="tab" data-tab="settings">設定</button>
+    <button class="tab" data-tab="backup">備份</button>
+  </nav>
+</header>
+
+<main>
+  <section id="tab-measure">
+    <div id="measureSetup" class="card">
+      <label>測點 <select id="ptSel"></select></label>
+      <button id="btnStart">開始測量</button>
+      <p id="setupMsg" class="muted"></p>
+      <p class="muted">量測時請保持手機螢幕亮著，並停在這個頁面。儀器同一時間只能連一台裝置。</p>
+    </div>
+    <div id="measureBody"></div>
+  </section>
+
+  <section id="tab-points" hidden>
+    <div class="card">
+      <h3>測點</h3>
+      <div id="ptList"></div>
+    </div>
+    <div class="card">
+      <h3 id="ptFormTitle">新增測點</h3>
+      <label>編號 <input id="fCode" placeholder="例如 P1"></label>
+      <label>儀器位置 <input id="fLoc" placeholder="例如 第1號排砂道右側"></label>
+      <label>初值來源
+        <select id="fSrc">
+          <option value="none">不設定 / 保留目前初值</option>
+          <option value="raw">輸入 Raw（四個）</option>
+          <option value="deg">輸入 Deg（四個）</option>
+          <option value="meas">選一次量測</option>
+        </select>
+      </label>
+      <div id="fManual" hidden>
+        <label>建立日期（民國） <input id="fDate" placeholder="例如 89/09/02"></label>
+        <div class="grid4">
+          <input id="f1" inputmode="decimal" placeholder="位置1">
+          <input id="f2" inputmode="decimal" placeholder="位置2">
+          <input id="f3" inputmode="decimal" placeholder="位置3">
+          <input id="f4" inputmode="decimal" placeholder="位置4">
+        </div>
+      </div>
+      <label id="fMeasWrap" hidden>量測紀錄 <select id="fMeas"></select></label>
+      <div class="btnrow">
+        <button id="btnSavePt">儲存測點</button>
+        <button id="btnNewPt" class="ghost">清空</button>
+      </div>
+      <p id="fMsg" class="muted"></p>
+    </div>
+  </section>
+
+  <section id="tab-records" hidden>
+    <div class="card">
+      <label>測點 <select id="recSel"></select></label>
+    </div>
+    <div id="recBody"></div>
+    <div class="card">
+      <h3>依日期輸出 Excel</h3>
+      <label>量測日期 <select id="expDay"></select></label>
+      <label>格式
+        <select id="expFmt">
+          <option value="day">單日明細（每個測點一區塊）</option>
+          <option value="sum">總表（日期成為新的一欄）</option>
+        </select>
+      </label>
+      <button id="btnExport">下載 Excel</button>
+      <p id="expMsg" class="muted"></p>
+    </div>
+    <div class="card">
+      <h3>從 Excel 匯入</h3>
+      <p class="muted">支援「量測初值」總表格式（.xlsx）。測點以編號比對，已存在的會更新。</p>
+      <input type="file" id="impFile" accept=".xlsx">
+      <p id="impMsg" class="muted"></p>
+      <button id="btnImport" disabled>匯入到目前工地</button>
+    </div>
+  </section>
+
+  <section id="tab-settings" hidden>
+    <div class="card">
+      <h3>量測</h3>
+      <label>量測模式
+        <select id="setAxis">
+          <option value="1">單軸（4 個位置）</option>
+          <option value="2">雙軸（2 個位置，正向與轉 180°）</option>
+        </select>
+      </label>
+      <label>靈敏度（讀值要連續相同幾次才算穩定）
+        <select id="setSens">
+          <option value="1">1（較快，3 次）</option>
+          <option value="2">2（預設，4 次）</option>
+          <option value="3">3（5 次）</option>
+          <option value="4">4（6 次）</option>
+          <option value="5">5（7 次）</option>
+          <option value="6">6（8 次）</option>
+          <option value="7">7（9 次）</option>
+          <option value="8">8（10 次）</option>
+          <option value="9">9（最穩，11 次）</option>
+        </select>
+      </label>
+      <label>差值提醒門檻（達到就變橘色）<input id="setThr" type="number" min="1" inputmode="numeric"></label>
+      <label>Deg 小數位
+        <select id="setDec"><option value="3">3 位</option><option value="4">4 位</option></select>
+      </label>
+      <label>連線密碼（原版固定為 123456，一般不需更改）<input id="setCode" inputmode="numeric"></label>
+    </div>
+    <div class="card">
+      <h3>儀器</h3>
+      <p class="muted">SN：<span id="snVal" class="mono">—</span></p>
+      <h3>校正係數</h3>
+      <div id="coefGrid" class="grid4"></div>
+      <div class="btnrow">
+        <button id="btnReadCoef">從儀器讀取</button>
+        <button id="btnWriteCoef" class="ghost">寫入儀器</button>
+      </div>
+      <p id="coefMsg" class="muted"></p>
+    </div>
+  </section>
+
+  <section id="tab-backup" hidden>
+    <div class="card">
+      <h3>備份與還原</h3>
+      <p class="muted">資料只存在這台裝置的瀏覽器裡。建議定期匯出備份；資料遺失時再匯入。</p>
+      <button id="btnBackupOut">匯出備份（.json）</button>
+      <label class="file">匯入備份（會取代目前所有資料）
+        <input type="file" id="btnBackupIn" accept=".json,application/json">
+      </label>
+      <p id="bkMsg" class="muted"></p>
+    </div>
+  </section>
+
+  <details class="log">
+    <summary>連線紀錄與通訊資訊</summary>
+    <div class="btnrow"><button id="btnCopyLog" class="ghost">複製紀錄</button></div>
+    <pre id="logBox"></pre>
+  </details>
+</main>
+
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

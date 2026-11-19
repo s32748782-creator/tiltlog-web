@@ -618,8 +618,13 @@ const SCREENS = {
         footer: esc(backupMsg || '資料只存在這台裝置的瀏覽器裡。建議定期匯出備份；資料遺失時再匯入（會取代目前所有資料）。'),
       });
       body += section({
+        header: '離線',
+        body: valueCell('離線使用', offlineText()),
+        footer: '顯示「已可離線使用」時，網頁已存在這台裝置上，沒有網路也能開啟。若顯示不支援，請在有網路時先開好網頁，量測期間不要關掉分頁。',
+      });
+      body += section({
         header: '關於',
-        body: valueCell('版本', '網頁版 1.1'),
+        body: valueCell('版本', '網頁版 1.2'),
         footer: '量測時請讓螢幕保持亮著並停在這個頁面。儀器同一時間只能連一台裝置。',
       });
       return { body };
@@ -1349,8 +1354,41 @@ $('fileBackup').addEventListener('change', async (e) => {
   renderScreen();
 });
 
+// ---------------------------------------------------------------- offline cache
+let offline = 'checking'; // 'checking' | 'ready' | 'unsupported' | 'failed'
+
+function registerOfflineCache() {
+  if (!('serviceWorker' in navigator)) {
+    offline = 'unsupported';
+    log('這個瀏覽器不支援離線快取，沒有網路時無法開啟網頁');
+    return;
+  }
+  navigator.serviceWorker
+    .register('sw.js', { updateViaCache: 'none' })
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => {
+      offline = 'ready';
+      log('離線快取已就緒，沒有網路也能開啟');
+      if (top().id === 'settings') renderScreen();
+    })
+    .catch((e) => {
+      offline = 'failed';
+      log(`離線快取無法啟用：${e.message}`);
+    });
+}
+
+function offlineText() {
+  return {
+    checking: '準備中…',
+    ready: '<span class="green">已可離線使用</span>',
+    unsupported: '<span class="orange">這個瀏覽器不支援</span>',
+    failed: '<span class="orange">無法啟用</span>',
+  }[offline];
+}
+
 // ---------------------------------------------------------------- start
 history.replaceState({ depth: 1 }, '');
+registerOfflineCache();
 render();
 if (!TiltLink.supported()) log('這個瀏覽器不支援 Web Bluetooth。iPhone 請用 Bluefy；電腦請用 Chrome 或 Edge。');
 log('就緒');

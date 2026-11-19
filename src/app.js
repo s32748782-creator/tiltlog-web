@@ -631,7 +631,7 @@ const SCREENS = {
       });
       body += section({
         header: '關於',
-        body: valueCell('版本', '網頁版 1.2.1'),
+        body: valueCell('版本', '網頁版 1.2.2'),
         footer: '量測時請讓螢幕保持亮著並停在這個頁面。儀器同一時間只能連一台裝置。',
       });
       return { body };

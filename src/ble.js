@@ -1,7 +1,7 @@
 // Web Bluetooth link to the USR tiltmeter. Follows the original Android sequence:
 // link code 200 ms after the channels are chosen, notifications 200 ms later,
 // then Modbus commands 600 ms apart (MainActivity / OperationPanelActivity).
-import { CMD, FrameAssembler, bytesToHex, decodeCoefficientFields, decodeSerial } from './protocol.js';
+import { CMD, FrameAssembler, bytesToHex, decodeCoefficientFields, decodeSerial, decodeRealData } from './protocol.js';
 import { decodeField } from './codec.js';
 
 export const SERVICE_UUID = '0003cdd0-0000-1000-8000-00805f9b0131';
@@ -212,6 +212,41 @@ export class TiltLink {
       b: decoded.slice(4).map((d) => d.value),
     };
     return this.coefficients;
+  }
+
+  get writeTypeLabel() {
+    return this.useWithResponse ? '有回應寫入' : '無回應寫入（同原版）';
+  }
+
+  toggleWriteType() {
+    this.useWithResponse = !this.useWithResponse;
+    this.log(`改用${this.writeTypeLabel}`);
+  }
+
+  /** Sends the serial-number and real-data commands and logs every packet both ways. */
+  async communicationTest() {
+    if (!this.connected) {
+      this.log('通訊測試：尚未連線');
+      return;
+    }
+    const previous = this.trace;
+    this.trace = true;
+    this.log(`通訊測試開始（${this.writeTypeLabel}）`);
+    try {
+      const f = await this.request(CMD.serial, 1500);
+      this.log(`SN 回覆：${decodeSerial(f) ?? bytesToHex(f)}`);
+    } catch (e) {
+      this.log(`SN 指令：${e.message}`);
+    }
+    try {
+      const d = decodeRealData(await this.request(CMD.realData, 1500));
+      this.log(d
+        ? `即時讀值：A ${d.angleA.toFixed(5)}  B ${d.angleB.toFixed(5)}  溫度 ${d.tempA.toFixed(1)} / ${d.tempB.toFixed(1)}`
+        : '即時讀值無法解讀');
+    } catch (e) {
+      this.log(`即時讀值指令：${e.message}`);
+    }
+    this.trace = previous;
   }
 
   handleDisconnect() {

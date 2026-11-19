@@ -140,10 +140,17 @@ function setConn(state, info) {
   refresh();
 }
 
+/** What Bluetooth interface the browser (or a Safari extension) provides, for the connection log. */
+function apiReport() {
+  const ua = (navigator.userAgent.match(/(iPhone OS|CPU OS|Android|Windows NT|Mac OS X)[ _0-9.]*/) || [''])[0].replace(/_/g, '.');
+  return `藍牙介面：navigator.bluetooth ${navigator.bluetooth ? '有' : '沒有'}；navigator.webble ${'webble' in navigator ? '有' : '沒有'}（${ua || navigator.userAgent.slice(0, 40)}）`;
+}
+
 async function connectClicked() {
+  log(apiReport());
   if (!TiltLink.supported()) {
-    log('這個瀏覽器不支援藍牙。iPhone 請用 Bluefy 開啟這個網址。');
-    setConn('failed', '這個瀏覽器不支援藍牙');
+    log('這個瀏覽器沒有藍牙功能。iPhone 請用 Bluefy，或在 Safari 開啟 Beacio / WebBLE 擴充功能後重新整理。');
+    setConn('failed', '這個瀏覽器沒有藍牙功能');
     return;
   }
   link.linkCode = settings.linkCode || '123456';
@@ -624,7 +631,7 @@ const SCREENS = {
       });
       body += section({
         header: '關於',
-        body: valueCell('版本', '網頁版 1.2'),
+        body: valueCell('版本', '網頁版 1.2.1'),
         footer: '量測時請讓螢幕保持亮著並停在這個頁面。儀器同一時間只能連一台裝置。',
       });
       return { body };
@@ -1390,5 +1397,6 @@ function offlineText() {
 history.replaceState({ depth: 1 }, '');
 registerOfflineCache();
 render();
-if (!TiltLink.supported()) log('這個瀏覽器不支援 Web Bluetooth。iPhone 請用 Bluefy；電腦請用 Chrome 或 Edge。');
 log('就緒');
+// Safari extensions may add navigator.bluetooth a moment after the page starts, so report after a pause.
+setTimeout(() => log(apiReport()), 1500);

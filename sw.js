@@ -1,7 +1,7 @@
 // Offline cache. Every file the app needs is stored on install; requests are answered from the cache
 // first, so the app opens without a network connection. Change VERSION on every release: the browser
 // then installs the new files as one set and removes the old cache.
-const VERSION = 'tiltlog-1.2.3';
+const VERSION = 'tiltlog-1.3.0';
 
 const FILES = [
   './',

@@ -31,6 +31,7 @@ export class TiltLink {
     this.notifyChar = null;
     this.writeChar = null;
     this.connected = false;
+    this.initialized = false;    // coefficients and serial number have been asked for
     this.useWithResponse = false;
     this.assembler = new FrameAssembler();
     this.pending = null;         // { ok(frame), fail(err) } for the request in flight
@@ -47,6 +48,10 @@ export class TiltLink {
   /** Must be called from a click (the browser shows its device chooser). */
   async connect({ showAll = false } = {}) {
     if (this.device) this.disconnect();
+    // Never carry values of the previous instrument over to the next one.
+    this.serial = null;
+    this.coefficients = null;
+    this.coefficientTexts = null;
     const optionalServices = [SERVICE_UUID];
     const options = showAll
       ? { acceptAllDevices: true, optionalServices }
@@ -102,6 +107,7 @@ export class TiltLink {
       }
       this.log(this.serial ? `SN ${this.serial}` : '讀不到 SN（儀器沒有回應指令）');
       this.trace = false;
+      this.initialized = this.connected;
     } catch (e) {
       this.log(`連線失敗：${e.message}`);
       this.disconnect();
@@ -252,6 +258,7 @@ export class TiltLink {
   handleDisconnect() {
     const was = this.connected;
     this.connected = false;
+    this.initialized = false;
     if (this.pending) {
       const p = this.pending;
       this.pending = null;

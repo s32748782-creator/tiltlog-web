@@ -8,7 +8,7 @@ export function uid() {
 }
 
 export function emptyDb() {
-  return { version: 1, sites: [], measurements: [], coefficients: null };
+  return { version: 1, sites: [], measurements: [], coefficients: null, coefficientsSerial: null };
 }
 
 /** A baseline (初值). Raws are in position order 1, 2, 3, 4. */
@@ -79,14 +79,52 @@ export function compare(raws, degs, lastRaws, baseline) {
 
 const STORAGE_KEY = 'tiltweb.db.v1';
 
+const DAMAGED_PREFIX = `${STORAGE_KEY}.damaged-`;
+
+/**
+ * Loads the stored data. Unreadable data is moved to a separate key first, so the next save cannot
+ * overwrite it; when even that fails this throws, and the caller must not save.
+ */
 export function loadDb(storage = globalThis.localStorage) {
+  let raw = null;
   try {
-    const raw = storage?.getItem(STORAGE_KEY);
-    if (!raw) return emptyDb();
-    return Object.assign(emptyDb(), JSON.parse(raw));
+    raw = storage?.getItem(STORAGE_KEY);
   } catch {
+    return emptyDb(); // storage unavailable: nothing can be overwritten either
+  }
+  if (!raw) return emptyDb();
+  try {
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data?.sites) || !Array.isArray(data?.measurements)) throw new Error('bad shape');
+    return Object.assign(emptyDb(), data);
+  } catch {
+    storage.setItem(`${DAMAGED_PREFIX}${Date.now()}`, raw);
+    storage.removeItem(STORAGE_KEY);
     return emptyDb();
   }
+}
+
+/** Keys of damaged data that was set aside by loadDb. */
+export function damagedKeys(storage = globalThis.localStorage) {
+  try {
+    return Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((k) => k.startsWith(DAMAGED_PREFIX));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Which calibration coefficients apply: 'instrument' (read on this connection), 'cached' (saved earlier
+ * from the same serial number), 'unverified' (saved, but the serial number cannot be compared) or 'none'
+ * (nothing usable; saved coefficients of a different instrument are never used).
+ */
+export function chooseCoefficients(live, serial, db) {
+  if (live) return { source: 'instrument', value: live };
+  if (!db.coefficients) return { source: 'none', value: null };
+  if (serial && db.coefficientsSerial) {
+    return serial === db.coefficientsSerial ? { source: 'cached', value: db.coefficients } : { source: 'none', value: null };
+  }
+  return { source: 'unverified', value: db.coefficients };
 }
 
 export function saveDb(db, storage = globalThis.localStorage) {

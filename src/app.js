@@ -4,6 +4,7 @@
 import {
   loadDb, saveDb, emptyDb, uid, pointBaseline, baselineOf, lastBefore, onDay,
   pointMeasurements, measurementDays, compare, measurementRaws, measurementDegrees,
+  damagedKeys, chooseCoefficients,
 } from './model.js';
 import { TiltLink } from './ble.js';
 import { CMD, decodeRealData, writeCoefficientCmd, isWriteAck } from './protocol.js';
@@ -30,7 +31,7 @@ function readJson(key) {
   }
 }
 const settings = {
-  axisMode: 1, sensitivity: 2, threshold: 10, decimals: 4, linkCode: '123456', beep: true, showAll: false, siteId: null,
+  axisMode: 1, sensitivity: 2, threshold: 10, inclineThreshold: 20, decimals: 4, linkCode: '123456', beep: true, showAll: false, siteId: null,
   ...readJson(SETTINGS_KEY),
 };
 function saveSettings() {
@@ -42,7 +43,15 @@ function saveSettings() {
 }
 
 // ---------------------------------------------------------------- state
-let db = loadDb();
+let db;
+let saveBlocked = false;      // damaged data could not be set aside: never overwrite it
+let unsaved = false;          // the last save failed: the data on screen exists only in this page
+try {
+  db = loadDb();
+} catch {
+  db = emptyDb();
+  saveBlocked = true;
+}
 let stack = [{ id: 'home' }];
 let sheet = null;
 let M = null;                 // active measurement
@@ -54,12 +63,39 @@ const logLines = [];
 
 const currentSite = () => db.sites.find((s) => s.id === settings.siteId) || db.sites[0] || null;
 const findPoint = (pid) => currentSite()?.points.find((p) => p.id === pid) || null;
-const coefficientsNow = () => link.coefficients || db.coefficients || IDENTITY;
-const usingIdentity = () => !link.coefficients && !db.coefficients;
+const coefficientsNow = () => chooseCoefficients(link.coefficients, link.serial, db);
+const COEF_WARNING = {
+  none: '尚未讀到這台儀器的校正係數，Deg/Raw 只是未校正值。',
+  unverified: '沒有讀到校正係數，目前沿用先前儲存的係數，無法確認是不是這台儀器的。',
+};
 
 function persist() {
-  if (!saveDb(db)) log('無法寫入瀏覽器儲存空間（私密模式或容量不足），請立刻匯出備份');
+  const ok = !saveBlocked && saveDb(db);
+  if (!ok) {
+    log('無法寫入瀏覽器儲存空間（私密模式或容量不足），請立刻匯出備份');
+    if (!unsaved) alert('資料沒有存進手機！\n目前的資料只留在這個畫面，關閉或重新整理就會消失。請立刻到「設定」匯出備份。');
+  }
+  unsaved = !ok;
+  return ok;
 }
+
+// Recorded positions of unfinished measurements, by point, so leaving the screen or a reload loses nothing.
+const DRAFT_KEY = 'tiltweb.drafts';
+function writeDrafts(change) {
+  const today = dayKey(nowIso());
+  const drafts = Object.fromEntries(Object.entries(readJson(DRAFT_KEY)).filter(([, d]) => dayKey(d.date) === today));
+  change(drafts);
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(drafts));
+  } catch {
+    log('無法暫存量測中的位置，請量完再離開這個畫面');
+  }
+}
+function draftOf(pid) {
+  const d = readJson(DRAFT_KEY)[pid];
+  return d && dayKey(d.date) === dayKey(nowIso()) ? d : null;
+}
+const clearDraft = (pid) => writeDrafts((all) => delete all[pid]);
 
 function log(line) {
   const t = new Date().toLocaleTimeString('en-GB', { hour12: false });
@@ -110,6 +146,9 @@ function diff(v) {
   if (v === null || v === undefined) return '<span class="diff none">—</span>';
   return `<span class="diff${Math.abs(v) >= settings.threshold ? ' hot' : ''}">${signed(v)}</span>`;
 }
+
+/** Incline change against the baseline, in arc-seconds. */
+const inclineDiff = (v) => `<span class="diff${Math.abs(v) >= settings.inclineThreshold ? ' hot' : ''}">${signed(v)}</span>`;
 
 function badge() {
   const color = conn.state === 'ready' ? 'green' : conn.state === 'connecting' ? 'orange' : '';
@@ -163,6 +202,7 @@ async function connectClicked() {
   }
   if (link.coefficients) {
     db.coefficients = link.coefficients;
+    db.coefficientsSerial = link.serial;
     persist();
   }
   keepAwake();
@@ -237,7 +277,14 @@ function beep() {
 
 function startMeasure(pid) {
   ensureAudio();
-  M = { pid, axisMode: settings.axisMode, placement: 0, positions: [null, null, null, null], live: null, dets: null, stable: false, error: '' };
+  M = { pid, axisMode: settings.axisMode, placement: 0, positions: [null, null, null, null], live: null, dets: null, stable: false, error: '', resumed: false };
+  const draft = draftOf(pid);
+  if (draft) {
+    M.axisMode = draft.axisMode;
+    M.positions = draft.positions;
+    M.placement = nextPlacement();
+    M.resumed = true;
+  }
   resetDets();
   measureLoop(M);
 }
@@ -249,7 +296,7 @@ function stopMeasure() {
 /** Polls every 100 ms while a placement is being measured; waits while the instrument is not connected. */
 async function measureLoop(token) {
   while (M === token) {
-    if (link.connected && M.placement !== null && !sheet) {
+    if (link.initialized && M.placement !== null && !sheet) {
       try {
         const frame = await link.request(CMD.realData, 800);
         const d = decodeRealData(frame);
@@ -272,7 +319,7 @@ async function measureLoop(token) {
 }
 
 function sample(d) {
-  const coeffs = coefficientsNow();
+  const coeffs = coefficientsNow().value || IDENTITY;
   const slots = slotsFor(M.axisMode, M.placement);
   let all = true;
   for (const s of slots) {
@@ -287,14 +334,27 @@ function sample(d) {
   if (top().id === 'survey' && !sheet) renderScreen();
 }
 
-function recordPlacement() {
-  const slots = slotsFor(M.axisMode, M.placement);
-  if (!slots.every((s) => M.live[s.pos])) return;
-  for (const s of slots) M.positions[s.pos] = { ...M.live[s.pos] };
+/** The first placement that still has an unrecorded position, or null when all are recorded. */
+function nextPlacement() {
   const next = Array.from({ length: placementCount(M.axisMode) }, (_, p) => p).find((p) =>
     slotsFor(M.axisMode, p).some((s) => !M.positions[s.pos]),
   );
-  if (next === undefined) {
+  return next === undefined ? null : next;
+}
+
+function recordPlacement() {
+  const slots = slotsFor(M.axisMode, M.placement);
+  if (!slots.every((s) => M.live[s.pos])) return;
+  const used = coefficientsNow();
+  for (const s of slots) {
+    M.positions[s.pos] = { ...M.live[s.pos], serial: link.serial, coefSource: used.source, coefs: used.value };
+  }
+  const { pid, axisMode, positions } = M;
+  writeDrafts((all) => {
+    all[pid] = { date: nowIso(), axisMode, positions };
+  });
+  const next = nextPlacement();
+  if (next === null) {
     M.placement = null;
     openSheet({ id: 'review', locked: true });
   } else {
@@ -304,19 +364,36 @@ function recordPlacement() {
   render();
 }
 
+/** Reasons why the recorded positions may not be comparable with earlier measurements. */
+function saveDoubts(positions) {
+  const out = [];
+  if (positions.some((p) => p.coefSource === 'none')) out.push('有位置是在沒有校正係數時量的，數值未經校正。');
+  if (positions.some((p) => p.coefSource === 'unverified')) out.push('有位置沿用先前儲存的校正係數，無法確認是不是這台儀器的。');
+  if (new Set(positions.map((p) => p.serial).filter(Boolean)).size > 1) out.push('這幾個位置是用不同的儀器量的。');
+  else if (new Set(positions.map((p) => JSON.stringify(p.coefs))).size > 1) out.push('這幾個位置使用的校正係數不一致。');
+  return out;
+}
+
 function saveMeasurement() {
   const point = findPoint(M.pid);
-  if (!point) return;
+  if (!point || sheet?.id !== 'review') return; // a second tap must not save twice
+  const doubts = saveDoubts(M.positions);
+  if (doubts.length && !confirm(`${doubts.join('\n')}\n\n仍要儲存這次量測？`)) return;
+  const first = M.positions[0];
   db.measurements.push({
     id: uid(),
     pointId: M.pid,
     date: nowIso(),
     readings: M.positions.map((p) => ({ raw: p.raw, degrees: p.degrees, sensor: p.sensor, axis: p.axis })),
-    serial: link.serial || null,
+    serial: first.serial || null,
+    coefficients: first.coefs,
+    coefficientSource: first.coefSource,
     imported: false,
   });
-  persist();
-  log(`已儲存 ${point.code}`);
+  if (persist()) {
+    clearDraft(M.pid);
+    log(`已儲存 ${point.code}`);
+  }
   sheet = null;
   goBack();
 }
@@ -326,10 +403,12 @@ function surveyBody(t) {
   if (!point || !M) return `<div class="survey"><p class="sub">找不到這個測點</p></div>`;
   const base = pointBaseline(point);
   const last = lastBefore(db, point.id, nowIso());
+  const coefWarning = link.connected && !link.initialized ? '正在讀取儀器資料…' : COEF_WARNING[coefficientsNow().source];
   const head = `<div class="sv-head">
       <div class="line"><span class="title2">${esc(point.code)}</span><span class="sub ellip">${esc(point.location)}</span><span class="capsule">${M.axisMode === 2 ? '雙軸' : '單軸'}</span></div>
       <div class="line" style="gap:14px"><span class="cap">初值 ${base ? rocString(base.date) : '未設定'}</span><span class="cap">上次 ${last ? rocString(last.date) : '無'}</span></div>
-      ${usingIdentity() ? '<span class="cap orange">尚未讀到儀器校正係數，Deg/Raw 只是未校正值。</span>' : ''}
+      ${coefWarning ? `<span class="cap orange">${coefWarning}</span>` : ''}
+      ${M.resumed ? '<span class="cap">已接續今天先前記錄的位置。要重測請點上方的位置。</span>' : ''}
     </div>`;
   const chips = Array.from({ length: placementCount(M.axisMode) }, (_, p) => {
     const slots = slotsFor(M.axisMode, p);
@@ -383,7 +462,19 @@ const SCREENS = {
     title: () => '傾斜量測',
     render() {
       const site = currentSite();
-      let body = section({
+      let body = '';
+      if (unsaved || saveBlocked) {
+        body += section({ body: textCell('資料沒有存進手機，只留在目前的畫面。關閉前請先匯出備份。', 'orange') + buttonCell('匯出備份（.json）', 'backup-out') });
+      }
+      if (saveBlocked || damagedKeys().length) {
+        body += section({
+          body:
+            textCell('先前的資料讀不出來，原始內容已保留、沒有被覆蓋。請先匯出原始內容，再到「設定」匯入最近的備份。', 'orange') +
+            buttonCell('匯出讀不出來的原始內容', 'damaged-out') +
+            (saveBlocked ? '' : buttonCell('刪除原始內容並關閉提示', 'damaged-clear', {}, { red: true })),
+        });
+      }
+      body += section({
         body: `<button class="cell" data-act="open-scan"><span class="grow"><span class="cap">儀器</span>${badge()}${link.connected && link.serial ? `<span class="cap mono">SN ${esc(link.serial)}</span>` : ''}</span><span class="accent">${link.connected ? '更換' : '連線'}</span></button>`,
       });
       const sitePicker = db.sites.length
@@ -504,6 +595,7 @@ const SCREENS = {
               ${rawLines(measurementRaws(m))}
               <span class="line diffs"><span class="cap">比上次</span>${pairs(cmp.vsLast)}</span>
               <span class="line diffs"><span class="cap">比初值</span>${pairs(cmp.vsBase)}</span>
+              ${b ? `<span class="line diffs"><span class="cap">Incline(")</span>${inclineDiff(cmp.incline[0])}<span class="sl">/</span>${inclineDiff(cmp.incline[1])}</span>` : ''}
             </span><button class="mini red" data-act="del-meas" data-id="${m.id}">刪除</button></div>`;
         })
         .reverse()
@@ -616,8 +708,9 @@ const SCREENS = {
           pickerCell('靈敏度', 'sensitivity', [[1, '1（較快）'], [2, '2（預設）'], [3, '3（較慢）'], [4, '4'], [5, '5'], [6, '6'], [7, '7'], [8, '8'], [9, '9（最穩）']], settings.sensitivity) +
           `<label class="cell"><span class="grow">提示音</span><input type="checkbox" class="switch" data-change="beep" ${settings.beep ? 'checked' : ''}></label>` +
           pickerCell('Deg 小數位', 'decimals', [[3, '3 位'], [4, '4 位']], settings.decimals) +
-          `<div class="cell"><span class="grow">差值提醒：${settings.threshold} 以上變橘色</span><span class="stepper"><button data-act="thr" data-d="-1" aria-label="減少">−</button><button data-act="thr" data-d="1" aria-label="增加">＋</button></span></div>`,
-        footer: '靈敏度是讀值要連續相同幾次才算穩定（1 = 3 次，2 = 4 次 … 9 = 11 次），與原版相同。雙軸模式：正向量一次得到 1、2，轉 180° 再量一次得到 3、4。',
+          `<div class="cell"><span class="grow">Raw 差值提醒：${settings.threshold} 以上變橘色</span><span class="stepper"><button data-act="thr" data-d="-1" aria-label="減少">−</button><button data-act="thr" data-d="1" aria-label="增加">＋</button></span></div>` +
+          `<div class="cell"><span class="grow">Incline 提醒：比初值 ${settings.inclineThreshold} 秒以上變橘色</span><span class="stepper"><button data-act="inc-thr" data-d="-5" aria-label="減少">−</button><button data-act="inc-thr" data-d="5" aria-label="增加">＋</button></span></div>`,
+        footer: '靈敏度是讀值要連續相同幾次才算穩定（1 = 3 次，2 = 4 次 … 9 = 11 次），與原版相同。雙軸模式：正向量一次得到 1、2，轉 180° 再量一次得到 3、4。Raw 差 1 約等於 8 秒。Incline 提醒只是方便現場注意，不是監測計畫的警戒值，請依計畫調整。',
       });
       body += section({
         header: '備份',
@@ -631,7 +724,7 @@ const SCREENS = {
       });
       body += section({
         header: '關於',
-        body: valueCell('版本', '網頁版 1.2.3'),
+        body: valueCell('版本', '網頁版 1.3.0'),
         footer: '量測時請讓螢幕保持亮著並停在這個頁面。儀器同一時間只能連一台裝置。',
       });
       return { body };
@@ -734,7 +827,7 @@ const SHEETS = {
       });
       body += section({
         header: '其他',
-        body: valueCell('Incline(") 1-3 / 2-4', `${cmp.incline[0]} / ${cmp.incline[1]}`) + valueCell('CheckSum', `${cmp.checkSum[0]} / ${cmp.checkSum[1]}`),
+        body: valueCell('Incline(") 1-3 / 2-4', base ? `${inclineDiff(cmp.incline[0])} / ${inclineDiff(cmp.incline[1])}` : `${cmp.incline[0]} / ${cmp.incline[1]}`) + valueCell('CheckSum', `${cmp.checkSum[0]} / ${cmp.checkSum[1]}`),
       });
       body += section({ plain: true, body: '<button class="prominent" data-act="save">儲存，量下一個測點</button>' });
       body += section({
@@ -1050,6 +1143,8 @@ const actions = {
   },
   'redo-all': () => {
     sheet = null;
+    clearDraft(M.pid);
+    M.resumed = false;
     M.positions = [null, null, null, null];
     M.placement = 0;
     resetDets();
@@ -1157,6 +1252,21 @@ const actions = {
     saveSettings();
     renderScreen();
   },
+  'inc-thr': (d) => {
+    settings.inclineThreshold = Math.min(500, Math.max(5, settings.inclineThreshold + Number(d.d)));
+    saveSettings();
+    renderScreen();
+  },
+  'damaged-out': () => {
+    const keys = saveBlocked ? ['tiltweb.db.v1', ...damagedKeys()] : damagedKeys();
+    const text = keys.map((k) => localStorage.getItem(k)).join('\n\n');
+    download('tiltlog-讀不出來的原始內容.txt', new TextEncoder().encode(text), 'text/plain');
+  },
+  'damaged-clear': () => {
+    if (!confirm('刪除讀不出來的原始內容？無法復原，請確認已經匯出。')) return;
+    damagedKeys().forEach((k) => localStorage.removeItem(k));
+    renderScreen();
+  },
   'backup-out': () => {
     const stamp = dayKey(nowIso()).replace(/-/g, '');
     download(`tiltlog-備份-${stamp}.json`, new TextEncoder().encode(JSON.stringify(db, null, 1)), 'application/json');
@@ -1205,6 +1315,7 @@ async function readCoefficients() {
   try {
     const c = await link.readCoefficients();
     db.coefficients = c;
+    db.coefficientsSerial = link.serial;
     persist();
     t.texts = [...link.coefficientTexts];
     t.status = Array(8).fill('✓');

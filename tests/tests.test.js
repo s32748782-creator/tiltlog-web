@@ -11,7 +11,7 @@ import { decodeHex, decodeField, encodeInput } from '../src/codec.js';
 import { degreesFromSensor, rawOf, rawInt, IDENTITY, inclineSeconds, Stability, degFromRaw } from '../src/formula.js';
 import { parseRoc, rocString, dayKey, excelSerialToIso } from '../src/dates.js';
 import { crc32, writeXlsx, readXlsx, inflateRaw } from '../src/xlsx.js';
-import { emptyDb, baselineOf, measurementRaws, compare, pointBaseline, onDay, lastBefore, measurementDays } from '../src/model.js';
+import { emptyDb, baselineOf, measurementRaws, compare, pointBaseline, onDay, lastBefore, measurementDays, loadDb, damagedKeys, chooseCoefficients } from '../src/model.js';
 import { dailyDetail, summary, parseImport, applyImport } from '../src/reports.js';
 
 const enc = new TextEncoder();
@@ -345,4 +345,39 @@ test('a 彙整 measurement with a missing direction is reported and skipped', ()
   const parsed = parseImport(directionSheet([...BASE_ROWS, NEXT_ROWS[0]]));
   assert.equal(parsed.points[0].measurements.length, 0);
   assert.ok(parsed.warnings.some((w) => w.includes('不完整')));
+});
+
+function fakeStorage(entries = {}, full = false) {
+  const m = new Map(Object.entries(entries));
+  return {
+    get length() { return m.size; },
+    key: (i) => [...m.keys()][i],
+    getItem: (k) => m.get(k) ?? null,
+    setItem: (k, v) => { if (full) throw new Error('quota'); m.set(k, v); },
+    removeItem: (k) => m.delete(k),
+  };
+}
+
+test('unreadable stored data is set aside, never overwritten', () => {
+  for (const bad of ['{"sites":[', '{"sites":{}}', 'null']) {
+    const st = fakeStorage({ 'tiltweb.db.v1': bad });
+    assert.deepEqual(loadDb(st), emptyDb());
+    const keys = damagedKeys(st);
+    assert.equal(keys.length, 1);
+    assert.equal(st.getItem(keys[0]), bad);
+  }
+  const full = fakeStorage({ 'tiltweb.db.v1': 'oops' }, true);
+  assert.throws(() => loadDb(full));
+  assert.equal(full.getItem('tiltweb.db.v1'), 'oops');
+});
+
+test('saved coefficients are only trusted for the same instrument', () => {
+  const c = { a: [0, 0, 1, 0], b: [0, 0, 1, 0] };
+  const db = { ...emptyDb(), coefficients: c, coefficientsSerial: '1' };
+  assert.equal(chooseCoefficients(c, '2', db).source, 'instrument');
+  assert.equal(chooseCoefficients(null, '1', db).source, 'cached');
+  assert.deepEqual(chooseCoefficients(null, '2', db), { source: 'none', value: null });
+  assert.equal(chooseCoefficients(null, null, db).source, 'unverified');
+  assert.equal(chooseCoefficients(null, '1', { ...db, coefficientsSerial: null }).source, 'unverified');
+  assert.equal(chooseCoefficients(null, '1', emptyDb()).source, 'none');
 });

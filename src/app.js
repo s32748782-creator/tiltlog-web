@@ -553,7 +553,7 @@ const SCREENS = {
     render(t) {
       let body = section({
         body: buttonCell('選擇 Excel 檔（.xlsx）', 'pick-xlsx'),
-        footer: '支援「量測初值」總表格式：每支儀器兩列（1-3、2-4），編號、位置、初值建立日期、量測初值，以及之後每次量測的日期欄。測點以編號比對，已存在的會更新。',
+        footer: '支援兩種格式。「量測初值」總表：每支儀器兩列（1-3、2-4），以及之後每次量測的日期欄。「彙整」明細：測點、Date/Time、Direction、Raw、Raw、deg、deg、Incline，每次量測兩列，最早一次且 Incline 為 0 的當作初值。測點以編號比對，已存在的會更新。',
       });
       if (t.msg) body += section({ body: textCell(esc(t.msg), 'orange') });
       if (t.results?.length) {
@@ -631,7 +631,7 @@ const SCREENS = {
       });
       body += section({
         header: '關於',
-        body: valueCell('版本', '網頁版 1.2.2'),
+        body: valueCell('版本', '網頁版 1.2.3'),
         footer: '量測時請讓螢幕保持亮著並停在這個頁面。儀器同一時間只能連一台裝置。',
       });
       return { body };
@@ -1333,7 +1333,7 @@ $('fileXlsx').addEventListener('change', async (e) => {
   try {
     const sheets = await readXlsx(new Uint8Array(await f.arrayBuffer()));
     const parsed = sheets.map(parseImport).filter((r) => r && r.points.length);
-    if (!parsed.length) t.msg = '找不到「量測初值」的總表格式。請確認檔案是 .xlsx（不是 .xls），且表頭有「量測初值」。';
+    if (!parsed.length) t.msg = '找不到可匯入的格式。請確認檔案是 .xlsx（不是 .xls），且表頭有「量測初值」（總表），或有「測點、Date/Time、Direction、Raw」（彙整）。';
     t.results = parsed;
     t.chosen = 0;
   } catch (err) {

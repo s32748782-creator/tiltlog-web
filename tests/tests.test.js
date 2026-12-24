@@ -285,3 +285,64 @@ test('importing the same report twice does not duplicate measurements', async ()
 test('a sheet without the 量測初值 header is not a summary report', () => {
   assert.equal(parseImport({ name: 'x', cells: new Map([['0,0', 'hello']]) }), null);
 });
+
+// The "彙整" layout: one row per direction, 初值 first (Incline 0), dates with a time of day.
+function directionSheet(rows) {
+  const cells = new Map();
+  const all = [['測點', 'Date/Time', 'Direction', 'Raw', 'Raw', 'deg', 'deg', "Incline('')", 'CheckSum'], ...rows];
+  all.forEach((row, r) => row.forEach((v, c) => v !== null && cells.set(`${r},${c}`, v)));
+  return { name: '彙整', cells };
+}
+const BASE_ROWS = [
+  ['A1', 46315.402511574, '(1-3)', 100, -90, 0.2295, -0.2065, 0, 10],
+  ['A1', 46315.402511574, '(2-4)', 200, -195, 0.4588, -0.4471, 0, 5],
+];
+const NEXT_ROWS = [
+  ['A1', 46344.376620370, '(1-3)', 98, -92, 0.2252, -0.2111, 0.54, 6],
+  ['A1', 46344.376620370, '(2-4)', 197, -196, 0.4519, -0.4499, -7.38, 1],
+];
+
+test('the 彙整 layout imports the baseline and later measurements with time and deg', () => {
+  const parsed = parseImport(directionSheet([
+    ...BASE_ROWS, ...NEXT_ROWS,
+    ['A2', 46315.5, '(1-3)', 1, 2, 0.1, 0.2, 0, 3],
+    ['A2', 46315.5, '(2-4)', 3, 4, 0.3, 0.4, 0, 7],
+    [null, null, null, null, null, null, null, null, 0],
+  ]));
+  assert.deepEqual(parsed.points.map((p) => p.code), ['A1', 'A2']);
+  const db = emptyDb();
+  const site = { id: 's', name: 'x', points: [] };
+  const sum = applyImport(db, site, parsed);
+  assert.equal(sum.newPoints, 2);
+  assert.equal(sum.measurementsAdded, 1);
+  const b = pointBaseline(site.points[0]);
+  assert.deepEqual(b.raws, [100, 200, -90, -195]);
+  assert.deepEqual(b.degrees, [0.2295, 0.4588, -0.2065, -0.4471]);
+  assert.equal(b.date, '2026-10-20T01:39:37.000Z');
+  assert.equal(db.measurements[0].date, '2026-11-18T01:02:20.000Z');
+  assert.deepEqual(measurementRaws(db.measurements[0]), [98, 197, -92, -196]);
+  assert.deepEqual(db.measurements[0].readings.map((r) => r.degrees), [0.2252, 0.4519, -0.2111, -0.4499]);
+  assert.ok(parsed.warnings.some((w) => w.includes('A2') && w.includes('只有初值')));
+
+  const again = applyImport(db, site, parsed);
+  assert.equal(again.baselinesChanged, 0);
+  assert.equal(again.measurementsAdded, 0);
+});
+
+test('a 彙整 sheet with only later measurements keeps the existing baseline', () => {
+  const db = emptyDb();
+  const site = { id: 's', name: 'x', points: [] };
+  applyImport(db, site, parseImport(directionSheet(BASE_ROWS)));
+  const later = parseImport(directionSheet(NEXT_ROWS));
+  assert.equal(later.points[0].baselineRaws, null);
+  const sum = applyImport(db, site, later);
+  assert.equal(sum.baselinesChanged, 0);
+  assert.equal(sum.measurementsAdded, 1);
+  assert.deepEqual(pointBaseline(site.points[0]).raws, [100, 200, -90, -195]);
+});
+
+test('a 彙整 measurement with a missing direction is reported and skipped', () => {
+  const parsed = parseImport(directionSheet([...BASE_ROWS, NEXT_ROWS[0]]));
+  assert.equal(parsed.points[0].measurements.length, 0);
+  assert.ok(parsed.warnings.some((w) => w.includes('不完整')));
+});

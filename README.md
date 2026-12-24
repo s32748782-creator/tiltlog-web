@@ -38,7 +38,7 @@ python -m http.server 8080 --bind 127.0.0.1
 | `src/formula.js` | Deg / Raw 換算、傾斜量、穩定判斷 |
 | `src/dates.js` | 民國日期 |
 | `src/model.js` | 資料模型、比對、本機儲存 |
-| `src/reports.js` | 單日明細、總表、Excel 匯入 |
+| `src/reports.js` | 單日明細、總表、Excel 匯入（總表與「彙整」兩種格式） |
 | `src/xlsx.js` | 不依賴函式庫的 .xlsx 讀寫 |
 | `src/ble.js` | Web Bluetooth 連線與連線順序（與原版相同） |
 | `src/app.js` | 畫面與操作 |

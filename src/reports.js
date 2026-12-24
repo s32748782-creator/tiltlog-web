@@ -1,6 +1,6 @@
 // Report layouts and imports (port of ReportBuilder and ReportImporter in Reports.swift).
 import { Sheet, STYLE, colName } from './xlsx.js';
-import { rocString, dayKey, parseRoc, excelSerialToIso } from './dates.js';
+import { rocString, dayKey, parseRoc, excelSerialToIso, excelSerialToDateTime } from './dates.js';
 import { degFromRaw } from './formula.js';
 import {
   uid, baselineOf, pointBaseline, onDay, measurementDays, measurementRaws, measurementDegrees, compare,
@@ -126,7 +126,86 @@ function findCell(cells, match) {
   return entries.find((e) => match(String(e.v).trim())) || null;
 }
 
-/** Parses one sheet in the summary layout ("量測初值"). Returns null when the layout is not found. */
+/**
+ * Parses one sheet in the "彙整" layout: 測點, Date/Time, Direction, Raw, Raw, deg, deg, Incline, CheckSum,
+ * with two rows ((1-3) and (2-4)) per measurement. The earliest measurement of a point is its 初值 only
+ * when its Incline is 0 in both rows, so a file with later measurements alone never replaces a baseline.
+ */
+function parseDirectionLayout(sheet) {
+  const { cells } = sheet;
+  const dirHit = findCell(cells, (s) => s === 'Direction');
+  if (!dirHit) return null;
+  const rows = new Map();
+  let maxRow = -1;
+  for (const [k, v] of cells) {
+    const [r, c] = k.split(',').map(Number);
+    if (!rows.has(r)) rows.set(r, new Map());
+    rows.get(r).set(c, v);
+    maxRow = Math.max(maxRow, r);
+  }
+  const header = [...rows.get(dirHit.r).entries()].map(([c, v]) => [c, String(v).trim().toLowerCase()]).sort((a, b) => a[0] - b[0]);
+  const columns = (match) => header.filter(([, t]) => match(t)).map(([c]) => c);
+  const [codeCol] = columns((t) => t === '測點');
+  const [dateCol] = columns((t) => t.startsWith('date'));
+  const [inclineCol] = columns((t) => t.startsWith('incline'));
+  const rawCols = columns((t) => t === 'raw');
+  const degCols = columns((t) => t === 'deg');
+  if (codeCol === undefined || dateCol === undefined || rawCols.length < 2) return null;
+
+  const warnings = [];
+  const byCode = new Map(); // code -> Map(ISO date -> set); keeps the order of the sheet
+  for (let r = dirHit.r + 1; r <= maxRow; r++) {
+    const row = rows.get(r);
+    const code = String(row?.get(codeCol) ?? '').trim();
+    if (!code) continue;
+    const dir = /([12])\s*[-－]\s*([34])/.exec(String(row.get(dirHit.c) ?? ''));
+    const rawDate = row.get(dateCol);
+    const date = typeof rawDate === 'number' && rawDate > 20000 ? excelSerialToDateTime(rawDate) : dateOf(rawDate);
+    if (!dir || !date) {
+      warnings.push(`第 ${r + 1} 列（${code}）的日期或 Direction 看不懂，已略過`);
+      continue;
+    }
+    if (!byCode.has(code)) byCode.set(code, new Map());
+    const sets = byCode.get(code);
+    if (!sets.has(date)) sets.set(date, { date, raws: Array(4).fill(null), degrees: Array(4).fill(null), inclines: [null, null] });
+    const set = sets.get(date);
+    const first = Number(dir[1]) - 1;
+    [first, first + 2].forEach((pos, i) => {
+      set.raws[pos] = intOf(row.get(rawCols[i]));
+      const deg = row.get(degCols[i]);
+      if (typeof deg === 'number') set.degrees[pos] = deg;
+    });
+    set.inclines[first] = row.get(inclineCol) ?? null;
+  }
+
+  const points = [];
+  for (const [code, sets] of byCode) {
+    const complete = [];
+    for (const s of [...sets.values()].sort((a, b) => a.date.localeCompare(b.date))) {
+      if (s.raws.some((x) => x === null)) {
+        warnings.push(`${code} 在 ${rocString(s.date)} 的數據不完整，已略過`);
+        continue;
+      }
+      if (s.degrees.some((x) => x === null)) s.degrees = null;
+      complete.push(s);
+    }
+    if (!complete.length) continue;
+    const base = complete[0].inclines.every((x) => x === 0) ? complete.shift() : null;
+    if (!base) warnings.push(`${code} 沒有初值（最早一次的 Incline 不是 0），只匯入量測`);
+    else if (!complete.length) warnings.push(`${code} 只有初值，沒有後續量測`);
+    points.push({
+      code,
+      location: '',
+      baselineDate: base?.date ?? null,
+      baselineRaws: base?.raws ?? null,
+      baselineDegrees: base?.degrees ?? null,
+      measurements: complete.map(({ date, raws, degrees }) => ({ date, raws, degrees })),
+    });
+  }
+  return { sheetName: sheet.name, points, warnings };
+}
+
+/** Parses one sheet in the summary ("量測初值") or "彙整" layout. Returns null when neither is found. */
 export function parseImport(sheet) {
   const { cells } = sheet;
   const val = (r, c) => cells.get(`${r},${c}`);
@@ -142,7 +221,7 @@ export function parseImport(sheet) {
     maxCol = Math.max(maxCol, c);
   }
   const hit = findCell(cells, (s) => s.includes('量測初值'));
-  if (!hit) return null;
+  if (!hit) return parseDirectionLayout(sheet);
   const headerRow = hit.r;
   const baseCol = hit.c;
   const codeHit = findCell(cells, (s) => s.includes('編號'));
@@ -210,7 +289,7 @@ export function applyImport(db, site, parsed) {
       const date = ip.baselineDate || new Date().toISOString();
       const cur = pointBaseline(point);
       if (!cur || cur.raws.join() !== ip.baselineRaws.join() || dayKey(cur.date) !== dayKey(date)) {
-        point.baselines.push(baselineOf(ip.baselineRaws, date, 'imported'));
+        point.baselines.push(baselineOf(ip.baselineRaws, date, 'imported', ip.baselineDegrees));
         sum.baselinesChanged++;
       }
     }
@@ -223,7 +302,7 @@ export function applyImport(db, site, parsed) {
         id: uid(),
         pointId: point.id,
         date: im.date,
-        readings: im.raws.map((raw) => ({ raw, degrees: degFromRaw(raw) })),
+        readings: im.raws.map((raw, i) => ({ raw, degrees: im.degrees ? im.degrees[i] : degFromRaw(raw) })),
         serial: null,
         imported: true,
       });

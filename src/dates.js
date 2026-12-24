@@ -25,6 +25,12 @@ export function parseRoc(text) {
   return new Date(`${y}-${pad(m)}-${pad(d)}T12:00:00+08:00`).toISOString();
 }
 
+/** Excel serial with a time of day, read as Taipei time and rounded to the second. */
+export function excelSerialToDateTime(serial) {
+  const base = Date.parse('1899-12-30T00:00:00+08:00');
+  return new Date(base + Math.round(serial * 86400) * 1000).toISOString();
+}
+
 /** Excel serial day number (1900 system, as used by the original report files). */
 export function excelSerialToIso(serial) {
   const base = Date.parse('1899-12-30T12:00:00+08:00');
